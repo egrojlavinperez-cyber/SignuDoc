@@ -8,6 +8,14 @@ release says when it does.
 
 ## [Unreleased]
 
+### Signing
+
+- Signers can upload an image of their handwritten signature or initials
+  (PNG, JPEG or WebP), next to Type and Draw. The image is processed in the
+  browser: the paper background is removed, it is cropped to the ink and saved
+  as a PNG, then stored and stamped on the document the way a drawn signature
+  is. It is recorded as a drawn signature; nothing in the database changes.
+
 ## [0.4.0] - 2026-11-17
 
 A name field, and fixes for nine reported bugs. This release changes the

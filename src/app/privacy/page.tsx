@@ -58,8 +58,9 @@ export default async function PrivacyPage() {
           </li>
           <li>
             <strong>Signer and signature data</strong>, such as signer names and
-            email addresses, typed signature values, drawn signature images,
-            dates, text entries, checkbox selections, and decline reasons.
+            email addresses, typed signature values, drawn or uploaded signature
+            images, dates, text entries, checkbox selections, and decline
+            reasons.
           </li>
           <li>
             <strong>Audit and security data</strong>, such as IP address,

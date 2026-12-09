@@ -47,7 +47,15 @@ import {
   type SigningPayload,
   type SigningVisibleField,
 } from "@/lib/schemas/signing";
-import { type SigningSubmission } from "@/lib/schemas/field";
+import {
+  MAX_DRAWN_SIGNATURE_BYTES,
+  type SigningSubmission,
+} from "@/lib/schemas/field";
+import {
+  ACCEPTED_SIGNATURE_UPLOAD_TYPES,
+  prepareUploadedSignature,
+  SignatureUploadError,
+} from "@/lib/signature-upload";
 import {
   countAnswerableFields,
   isNumberEntry,
@@ -57,15 +65,26 @@ import {
 const typedSignatureFont =
   '"Snell Roundhand", "Brush Script MT", "Segoe Script", cursive';
 
+// How the signer made their signature in the dialog. An uploaded image is
+// submitted as a drawn one: both are a PNG of the signer's own hand.
+type SignatureMode = "drawn" | "typed" | "uploaded";
+
 type SignatureEntry = {
   imageDataUrl?: string | null;
   inputMethod: "drawn" | "typed";
+  uploaded?: boolean;
   value: string;
 };
 
+function getSignatureEntryMode(entry: SignatureEntry): SignatureMode {
+  return entry.inputMethod === "drawn" && entry.uploaded
+    ? "uploaded"
+    : entry.inputMethod;
+}
+
 type SignatureModalState = {
   fieldId: string;
-  mode: "drawn" | "typed";
+  mode: SignatureMode;
   type: "initials" | "signature";
 };
 
@@ -623,10 +642,11 @@ export function SigningLiveShell({
 
     setSignatureModal({
       fieldId: field.id,
-      mode:
-        existingFieldEntry?.inputMethod ??
-        reusableEntry?.inputMethod ??
-        "typed",
+      mode: existingFieldEntry
+        ? getSignatureEntryMode(existingFieldEntry)
+        : reusableEntry
+          ? getSignatureEntryMode(reusableEntry)
+          : "typed",
       type: fieldType,
     });
   }
@@ -1829,14 +1849,21 @@ function SignatureModal({
   onApply: (entry: SignatureEntry) => void;
   onClearDrawnSignature: () => void;
   onClose: () => void;
-  onModeChange: (mode: "drawn" | "typed") => void;
-  signatureMode: "drawn" | "typed";
+  onModeChange: (mode: SignatureMode) => void;
+  signatureMode: SignatureMode;
   signerName: string;
 }) {
   const [drawnSignatureDataUrl, setDrawnSignatureDataUrl] = useState<
     string | null
   >(
-    existingEntry?.inputMethod === "drawn"
+    existingEntry?.inputMethod === "drawn" && !existingEntry.uploaded
+      ? (existingEntry.imageDataUrl ?? null)
+      : null,
+  );
+  const [uploadedSignatureDataUrl, setUploadedSignatureDataUrl] = useState<
+    string | null
+  >(
+    existingEntry?.inputMethod === "drawn" && existingEntry.uploaded
       ? (existingEntry.imageDataUrl ?? null)
       : null,
   );
@@ -1857,7 +1884,9 @@ function SignatureModal({
   const canApply =
     signatureMode === "typed"
       ? normalizedTypedSignatureValue.length > 0
-      : Boolean(drawnSignatureDataUrl);
+      : signatureMode === "uploaded"
+        ? Boolean(uploadedSignatureDataUrl)
+        : Boolean(drawnSignatureDataUrl);
 
   function handleTypedSignatureValueChange(value: string) {
     if (fieldType === "initials") {
@@ -1878,7 +1907,7 @@ function SignatureModal({
     >
       <Tabs
         className="gap-4"
-        onValueChange={(value) => onModeChange(value as "typed" | "drawn")}
+        onValueChange={(value) => onModeChange(value as SignatureMode)}
         value={signatureMode}
       >
         <TabsList className="segmented flex h-auto w-full p-1 group-data-horizontal/tabs:h-auto">
@@ -1893,6 +1922,12 @@ function SignatureModal({
             value="drawn"
           >
             Draw
+          </TabsTrigger>
+          <TabsTrigger
+            className="segmented-item h-auto min-h-10 flex-1 data-active:bg-white data-active:text-(--fg) data-active:shadow-[0_1px_3px_rgba(28,29,43,0.12)] after:hidden"
+            value="uploaded"
+          >
+            Upload
           </TabsTrigger>
         </TabsList>
       </Tabs>
@@ -1933,6 +1968,12 @@ function SignatureModal({
             </p>
           </div>
         </div>
+      ) : signatureMode === "uploaded" ? (
+        <SignatureUploadPanel
+          fieldType={fieldType}
+          imageDataUrl={uploadedSignatureDataUrl}
+          onChange={setUploadedSignatureDataUrl}
+        />
       ) : (
         <div className="well p-3">
           <SignatureDrawCanvas
@@ -1966,20 +2007,30 @@ function SignatureModal({
           disabled={!canApply}
           onClick={() =>
             onApply(
-              signatureMode === "drawn"
+              signatureMode === "uploaded"
                 ? {
-                    imageDataUrl: drawnSignatureDataUrl,
+                    imageDataUrl: uploadedSignatureDataUrl,
                     inputMethod: "drawn",
+                    uploaded: true,
                     value:
                       fieldType === "initials"
-                        ? "Drawn initials"
-                        : "Drawn signature",
+                        ? "Uploaded initials"
+                        : "Uploaded signature",
                   }
-                : {
-                    imageDataUrl: null,
-                    inputMethod: "typed",
-                    value: normalizedTypedSignatureValue,
-                  },
+                : signatureMode === "drawn"
+                  ? {
+                      imageDataUrl: drawnSignatureDataUrl,
+                      inputMethod: "drawn",
+                      value:
+                        fieldType === "initials"
+                          ? "Drawn initials"
+                          : "Drawn signature",
+                    }
+                  : {
+                      imageDataUrl: null,
+                      inputMethod: "typed",
+                      value: normalizedTypedSignatureValue,
+                    },
             )
           }
         >
@@ -1987,6 +2038,119 @@ function SignatureModal({
         </ShellButton>
       </div>
     </DialogFrame>
+  );
+}
+
+function SignatureUploadPanel({
+  fieldType,
+  imageDataUrl,
+  onChange,
+}: {
+  fieldType: "initials" | "signature";
+  imageDataUrl: string | null;
+  onChange: (value: string | null) => void;
+}) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [isProcessing, setIsProcessing] = useState(false);
+  const noun = fieldType === "initials" ? "initials" : "signature";
+
+  async function handleFile(file: File | undefined) {
+    if (!file) {
+      return;
+    }
+
+    setError(null);
+    setIsProcessing(true);
+
+    try {
+      onChange(await prepareUploadedSignature(file, MAX_DRAWN_SIGNATURE_BYTES));
+    } catch (uploadError) {
+      onChange(null);
+      setError(
+        uploadError instanceof SignatureUploadError
+          ? uploadError.message
+          : "That image could not be used. Try another file.",
+      );
+    } finally {
+      setIsProcessing(false);
+
+      if (inputRef.current) {
+        // Choosing the same file again should run again.
+        inputRef.current.value = "";
+      }
+    }
+  }
+
+  return (
+    <div className="well space-y-3 p-3">
+      <input
+        accept={ACCEPTED_SIGNATURE_UPLOAD_TYPES.join(",")}
+        aria-label={`Upload an image of your ${noun}`}
+        className="sr-only"
+        onChange={(event) => void handleFile(event.target.files?.[0])}
+        ref={inputRef}
+        type="file"
+      />
+      <button
+        className="relative flex h-[220px] w-full items-center justify-center overflow-hidden rounded-xl border-2 border-dashed border-(--border-strong) bg-white px-6 text-center"
+        disabled={isProcessing}
+        onClick={() => inputRef.current?.click()}
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          void handleFile(event.dataTransfer.files?.[0]);
+        }}
+        type="button"
+      >
+        {imageDataUrl ? (
+          <Image
+            alt={`Uploaded ${noun}`}
+            className="object-contain p-4"
+            fill
+            src={imageDataUrl}
+            unoptimized
+          />
+        ) : (
+          <span className="text-sm text-(--tertiary)">
+            {isProcessing
+              ? "Preparing your image…"
+              : `Click or drop an image of your ${noun} (PNG, JPEG or WebP)`}
+          </span>
+        )}
+      </button>
+      {error ? (
+        <p className="text-sm text-(--danger)" role="alert">
+          {error}
+        </p>
+      ) : (
+        <p className="text-xs text-(--tertiary)">
+          Use dark ink on white paper. The background is removed and the image
+          is cropped to your {noun}.
+        </p>
+      )}
+      {imageDataUrl ? (
+        <div className="flex justify-end gap-2">
+          <ShellButton
+            className="min-h-10 px-4 text-sm"
+            onClick={() => inputRef.current?.click()}
+            variant="ghost"
+          >
+            Replace
+          </ShellButton>
+          <ShellButton
+            className="min-h-10 px-4 text-sm"
+            onClick={() => {
+              onChange(null);
+              setError(null);
+            }}
+            variant="ghost"
+          >
+            Remove
+          </ShellButton>
+        </div>
+      ) : null}
+    </div>
   );
 }
 

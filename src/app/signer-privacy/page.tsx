@@ -68,8 +68,9 @@ export default async function SignerPrivacyPage() {
         <ul className="list-disc space-y-2 pl-6">
           <li>Your name and email address, given by the sender.</li>
           <li>
-            What you enter: your signature or initials (typed or drawn), dates,
-            text and checkboxes, or your reason for declining.
+            What you enter: your signature or initials (typed, drawn or uploaded
+            as an image), dates, text and checkboxes, or your reason for
+            declining.
           </li>
           <li>
             Evidence of signing: when you opened, agreed and signed, your IP
